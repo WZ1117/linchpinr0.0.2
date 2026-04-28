@@ -124,7 +124,7 @@ Scores range from 0 to 1:
 
 Source repository:
 
-<https://github.com/WZ1117/linchpinr>
+<https://github.com/WZ1117/linchpinr0.0.2>
 
 Release downloads:
 
