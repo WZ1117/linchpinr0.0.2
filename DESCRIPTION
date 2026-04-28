@@ -1,0 +1,19 @@
+Package: linchpinr
+Type: Package
+Title: Compute Linchpin Scores in Provider Networks
+Version: 0.0.2
+Author: Moen Lab at Dartmouth College
+Maintainer: Moen Lab at Dartmouth College <WZ1117@users.noreply.github.com>
+Description: Calculates the Linchpin score, a network measure for identifying
+    locally unique physicians in a provider network. The score measures the
+    extent to which a physician's neighbors lack alternative ties to another
+    physician of the same specialty.
+License: GPL-3
+Encoding: UTF-8
+Depends: R (>= 4.1.0)
+Imports: igraph
+Suggests: testthat (>= 3.0.0)
+Config/testthat/edition: 3
+RoxygenNote: 7.3.2
+NeedsCompilation: no
+Packaged: 2026-04-28 14:05:56 UTC; wenyuzhang
