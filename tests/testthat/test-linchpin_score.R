@@ -57,7 +57,7 @@ test_that("directed graphs require explicit modes", {
   )
 })
 
-test_that("directed_reference method computes out-linchpin using second-order subtraction", {
+test_that("preferred method computes out-linchpin using second-order subtraction", {
   g <- graph_from_data_frame(
     data.frame(
       from = c("i", "i", "k1", "k1", "j", "j", "p"),
@@ -74,14 +74,14 @@ test_that("directed_reference method computes out-linchpin using second-order su
   scores <- linchpin_score(
     g,
     attr = "spec",
-    method = "directed_reference",
+    method = "preferred",
     type = "out"
   )
 
   expect_equal(unname(scores["i"]), 0.2)
 })
 
-test_that("directed_reference method computes in-linchpin using second-order subtraction", {
+test_that("preferred method computes in-linchpin using second-order subtraction", {
   g <- graph_from_data_frame(
     data.frame(
       from = c("i", "i", "k1", "k1", "j", "j", "p"),
@@ -98,7 +98,7 @@ test_that("directed_reference method computes in-linchpin using second-order sub
   scores <- linchpin_score(
     g,
     attr = "spec",
-    method = "directed_reference",
+    method = "preferred",
     type = "in"
   )
 

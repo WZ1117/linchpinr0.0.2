@@ -1,0 +1,9 @@
+.Rhistory
+.RData
+.Rproj.user
+.DS_Store
+*.tar.gz
+*.Rcheck/
+.r-lib/
+
+ego_network_analysis.R

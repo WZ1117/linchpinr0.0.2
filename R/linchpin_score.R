@@ -12,7 +12,7 @@
 #' @param specs Optional character vector. If supplied, nodes whose `attr` value
 #'   is not in `specs` return `NA`.
 #' @param method Scoring logic to use. `"default"` keeps the original package
-#'   behavior. `"directed_reference"` applies the directed in/out weighted
+#'   behavior. `"preferred"` applies the weighted preferred-linchpin
 #'   formulation based on first-order and second-order ties.
 #' @param focal_mode Direction used to define the focal node's immediate
 #'   neighbors in a directed graph. Use values such as `"in"`, `"out"`, or
@@ -21,7 +21,7 @@
 #'   in a directed graph. Use values such as `"in"`, `"out"`, or `"all"`.
 #'   Required for directed graphs.
 #' @param type Optional alias for directed mode when
-#'   `method = "directed_reference"`. Use `"out"` or `"in"`.
+#'   `method = "preferred"`. Use `"out"` or `"in"`.
 #' @param isolates Either `"na"` or `"zero"`. If a node has no eligible first-
 #'   order ties, return `NA` or `0`.
 #'
@@ -32,7 +32,7 @@ linchpin_score <- function(
   id = "name",
   attr = "spec",
   specs = NULL,
-  method = c("default", "directed_reference"),
+  method = c("default", "preferred"),
   focal_mode = NULL,
   neighbor_mode = NULL,
   type = NULL,
@@ -64,17 +64,17 @@ linchpin_score <- function(
 
   directed <- igraph::is_directed(g)
 
-  if (identical(method, "directed_reference")) {
+  if (identical(method, "preferred")) {
     if (!directed) {
       stop(
-        "`method = \"directed_reference\"` requires a directed graph.",
+        "`method = \"preferred\"` requires a directed graph.",
         call. = FALSE
       )
     }
 
     direction <- resolve_directed_type(type = type, focal_mode = focal_mode)
     return(
-      linchpin_score_directed_reference(
+      linchpin_score_preferred(
         g = g,
         ids = ids,
         attrs = attrs,
@@ -97,65 +97,18 @@ linchpin_score <- function(
     neighbor_mode <- "all"
   }
 
-  weights <- NULL
-  if ("weight" %in% igraph::edge_attr_names(g)) {
-    weights <- igraph::E(g)$weight
-  }
-
-  denominator <- if (is.null(weights)) {
-    igraph::degree(g, mode = focal_mode)
-  } else {
-    igraph::strength(g, mode = focal_mode, weights = weights)
-  }
-
-  scores <- rep(NA_real_, length(ids))
-
-  for (i in seq_along(ids)) {
-    focal_spec <- attrs[[i]]
-
-    if (is.na(focal_spec)) {
-      next
-    }
-
-    if (!is.null(specs) && !focal_spec %in% specs) {
-      next
-    }
-
-    denom_value <- as.numeric(denominator[[i]])
-
-    if (is.na(denom_value) || denom_value == 0) {
-      scores[[i]] <- if (identical(isolates, "zero")) 0 else NA_real_
-      next
-    }
-
-    neighbor_vertices <- igraph::neighbors(g, i, mode = focal_mode)
-    neighbor_idx <- as.integer(neighbor_vertices)
-
-    if (length(neighbor_idx) == 0) {
-      scores[[i]] <- if (identical(isolates, "zero")) 0 else NA_real_
-      next
-    }
-
-    numerator <- 0
-
-    for (j in unique(neighbor_idx)) {
-      second_order_vertices <- igraph::neighbors(g, j, mode = neighbor_mode)
-      second_order_idx <- setdiff(unique(as.integer(second_order_vertices)), i)
-
-      other_specs <- attrs[second_order_idx]
-
-      if (!(focal_spec %in% other_specs)) {
-        numerator <- numerator + edge_contribution(g, i, j, focal_mode, weights)
-      }
-    }
-
-    scores[[i]] <- numerator / denom_value
-  }
-
-  stats::setNames(scores, ids)
+  linchpin_score_precomputed(
+    g = g,
+    ids = ids,
+    attrs = attrs,
+    specs = specs,
+    focal_mode = focal_mode,
+    neighbor_mode = neighbor_mode,
+    isolates = isolates
+  )
 }
 
-linchpin_score_directed_reference <- function(
+linchpin_score_preferred <- function(
   g,
   ids,
   attrs,
@@ -170,17 +123,18 @@ linchpin_score_directed_reference <- function(
     weights <- rep(1, nrow(edges))
   }
 
-  edge_df <- data.frame(
-    from = edges[, 1],
-    to = edges[, 2],
-    weight = as.numeric(weights),
-    stringsAsFactors = FALSE
+  preferred_lookup <- build_preferred_lookup(
+    edges = edges,
+    weights = as.numeric(weights),
+    attrs = as.character(attrs),
+    direction = direction
   )
 
   scores <- rep(NA_real_, length(ids))
+  attrs_chr <- as.character(attrs)
 
   for (i in seq_along(ids)) {
-    focal_spec <- attrs[[i]]
+    focal_spec <- attrs_chr[[i]]
 
     if (is.na(focal_spec)) {
       next
@@ -190,15 +144,9 @@ linchpin_score_directed_reference <- function(
       next
     }
 
-    if (identical(direction, "out")) {
-      first_order <- edge_df[edge_df$from == i, , drop = FALSE]
-      denominator <- sum(first_order$weight)
-      first_neighbors <- unique(first_order$to)
-    } else {
-      first_order <- edge_df[edge_df$to == i, , drop = FALSE]
-      denominator <- sum(first_order$weight)
-      first_neighbors <- unique(first_order$from)
-    }
+    denominator <- preferred_lookup$denominators[[i]]
+    first_order <- preferred_lookup$pair_weights[[i]]
+    first_neighbors <- names(first_order)
 
     if (is.na(denominator) || denominator == 0 || length(first_neighbors) == 0) {
       scores[[i]] <- if (identical(isolates, "zero")) 0 else NA_real_
@@ -208,19 +156,9 @@ linchpin_score_directed_reference <- function(
     numerator <- 0
 
     for (j in first_neighbors) {
-      if (identical(direction, "out")) {
-        w_focal_neighbor <- sum(edge_df$weight[edge_df$from == i & edge_df$to == j])
-
-        second_order <- edge_df[edge_df$to == j & edge_df$from != i, , drop = FALSE]
-        same_attr <- attrs[second_order$from] == focal_spec
-        alt_strength <- sum(second_order$weight[same_attr], na.rm = TRUE)
-      } else {
-        w_focal_neighbor <- sum(edge_df$weight[edge_df$from == j & edge_df$to == i])
-
-        second_order <- edge_df[edge_df$from == j & edge_df$to != i, , drop = FALSE]
-        same_attr <- attrs[second_order$to] == focal_spec
-        alt_strength <- sum(second_order$weight[same_attr], na.rm = TRUE)
-      }
+      w_focal_neighbor <- first_order[[j]]
+      same_spec_total <- preferred_lookup$second_order_spec_weights[[as.integer(j)]][[focal_spec]] %||% 0
+      alt_strength <- max(same_spec_total - w_focal_neighbor, 0)
 
       numerator <- numerator + max(w_focal_neighbor - alt_strength, 0)
     }
@@ -241,10 +179,159 @@ resolve_directed_type <- function(type, focal_mode) {
   }
 
   stop(
-    "For `method = \"directed_reference\"`, provide `type` (`\"out\"` or `\"in\"`) ",
+    "For `method = \"preferred\"`, provide `type` (`\"out\"` or `\"in\"`) ",
     "or set `focal_mode` to `\"out\"`/`\"in\"`.",
     call. = FALSE
   )
+}
+
+build_preferred_lookup <- function(edges, weights, attrs, direction) {
+  n_vertices <- length(attrs)
+  denominators <- numeric(n_vertices)
+  pair_weights <- replicate(n_vertices, list(), simplify = FALSE)
+  second_order_spec_weights <- replicate(n_vertices, list(), simplify = FALSE)
+
+  if (nrow(edges) == 0) {
+    return(list(
+      denominators = denominators,
+      pair_weights = pair_weights,
+      second_order_spec_weights = second_order_spec_weights
+    ))
+  }
+
+  for (e in seq_len(nrow(edges))) {
+    from_idx <- edges[e, 1]
+    to_idx <- edges[e, 2]
+    weight_value <- weights[[e]]
+
+    if (identical(direction, "out")) {
+      denominators[[from_idx]] <- denominators[[from_idx]] + weight_value
+      pair_weights[[from_idx]][[as.character(to_idx)]] <-
+        (pair_weights[[from_idx]][[as.character(to_idx)]] %||% 0) + weight_value
+
+      spec_key <- attrs[[from_idx]]
+      if (!is.na(spec_key)) {
+        second_order_spec_weights[[to_idx]][[spec_key]] <-
+          (second_order_spec_weights[[to_idx]][[spec_key]] %||% 0) + weight_value
+      }
+    } else {
+      denominators[[to_idx]] <- denominators[[to_idx]] + weight_value
+      pair_weights[[to_idx]][[as.character(from_idx)]] <-
+        (pair_weights[[to_idx]][[as.character(from_idx)]] %||% 0) + weight_value
+
+      spec_key <- attrs[[to_idx]]
+      if (!is.na(spec_key)) {
+        second_order_spec_weights[[from_idx]][[spec_key]] <-
+          (second_order_spec_weights[[from_idx]][[spec_key]] %||% 0) + weight_value
+      }
+    }
+  }
+
+  list(
+    denominators = denominators,
+    pair_weights = pair_weights,
+    second_order_spec_weights = second_order_spec_weights
+  )
+}
+
+linchpin_score_precomputed <- function(
+  g,
+  ids,
+  attrs,
+  specs,
+  focal_mode,
+  neighbor_mode,
+  isolates
+) {
+  weights <- NULL
+  if ("weight" %in% igraph::edge_attr_names(g)) {
+    weights <- igraph::E(g)$weight
+  }
+
+  denominator <- if (is.null(weights)) {
+    igraph::degree(g, mode = focal_mode)
+  } else {
+    igraph::strength(g, mode = focal_mode, weights = weights)
+  }
+
+  n_vertices <- length(ids)
+  attrs_chr <- as.character(attrs)
+
+  neighbors_focal <- lapply(
+    seq_len(n_vertices),
+    function(v) unique(as.integer(igraph::neighbors(g, v, mode = focal_mode)))
+  )
+
+  neighbors_second <- if (identical(focal_mode, neighbor_mode)) {
+    neighbors_focal
+  } else {
+    lapply(
+      seq_len(n_vertices),
+      function(v) unique(as.integer(igraph::neighbors(g, v, mode = neighbor_mode)))
+    )
+  }
+
+  neighbor_spec_tables <- lapply(
+    neighbors_second,
+    function(idx) {
+      if (length(idx) == 0) {
+        return(integer(0))
+      }
+
+      table(attrs_chr[idx], useNA = "no")
+    }
+  )
+
+  edge_weights <- build_edge_weight_lookup(g = g, focal_mode = focal_mode, weights = weights)
+  scores <- rep(NA_real_, n_vertices)
+
+  for (i in seq_len(n_vertices)) {
+    focal_spec <- attrs_chr[[i]]
+
+    if (is.na(focal_spec)) {
+      next
+    }
+
+    if (!is.null(specs) && !focal_spec %in% specs) {
+      next
+    }
+
+    denom_value <- as.numeric(denominator[[i]])
+
+    if (is.na(denom_value) || denom_value == 0) {
+      scores[[i]] <- if (identical(isolates, "zero")) 0 else NA_real_
+      next
+    }
+
+    neighbor_idx <- neighbors_focal[[i]]
+
+    if (length(neighbor_idx) == 0) {
+      scores[[i]] <- if (identical(isolates, "zero")) 0 else NA_real_
+      next
+    }
+
+    numerator <- 0
+
+    for (j in neighbor_idx) {
+      focal_count <- unname(neighbor_spec_tables[[j]][focal_spec])
+
+      if (is.na(focal_count) || length(focal_count) == 0) {
+        focal_count <- 0L
+      }
+
+      if (i %in% neighbors_second[[j]] && identical(attrs_chr[[i]], focal_spec)) {
+        focal_count <- focal_count - 1L
+      }
+
+      if (focal_count <= 0) {
+        numerator <- numerator + get_edge_weight(edge_weights, i, j)
+      }
+    }
+
+    scores[[i]] <- numerator / denom_value
+  }
+
+  stats::setNames(scores, ids)
 }
 
 edge_contribution <- function(g, from_idx, to_idx, focal_mode, weights) {
@@ -279,4 +366,67 @@ edge_contribution <- function(g, from_idx, to_idx, focal_mode, weights) {
   }
 
   sum(as.numeric(weights[matched_edges]))
+}
+
+build_edge_weight_lookup <- function(g, focal_mode, weights) {
+  edges <- igraph::ends(g, es = igraph::E(g), names = FALSE)
+  lookup <- list()
+
+  if (is.null(weights)) {
+    if (nrow(edges) == 0) {
+      return(lookup)
+    }
+
+    edge_weights <- rep(1, nrow(edges))
+  } else {
+    edge_weights <- as.numeric(weights)
+  }
+
+  directed <- igraph::is_directed(g)
+
+  for (e in seq_len(nrow(edges))) {
+    from_idx <- edges[e, 1]
+    to_idx <- edges[e, 2]
+    weight_value <- edge_weights[[e]]
+
+    if (!directed) {
+      key_forward <- edge_key(from_idx, to_idx)
+      key_reverse <- edge_key(to_idx, from_idx)
+      lookup[[key_forward]] <- (lookup[[key_forward]] %||% 0) + weight_value
+      lookup[[key_reverse]] <- (lookup[[key_reverse]] %||% 0) + weight_value
+      next
+    }
+
+    if (identical(focal_mode, "in")) {
+      key <- edge_key(to_idx, from_idx)
+    } else if (identical(focal_mode, "out")) {
+      key <- edge_key(from_idx, to_idx)
+    } else {
+      key_forward <- edge_key(from_idx, to_idx)
+      key_reverse <- edge_key(to_idx, from_idx)
+      lookup[[key_forward]] <- (lookup[[key_forward]] %||% 0) + weight_value
+      lookup[[key_reverse]] <- (lookup[[key_reverse]] %||% 0) + weight_value
+      next
+    }
+
+    lookup[[key]] <- (lookup[[key]] %||% 0) + weight_value
+  }
+
+  lookup
+}
+
+edge_key <- function(from_idx, to_idx) {
+  paste0(from_idx, "_", to_idx)
+}
+
+get_edge_weight <- function(edge_weights, from_idx, to_idx) {
+  edge_weights[[edge_key(from_idx, to_idx)]] %||% 0
+}
+
+`%||%` <- function(x, y) {
+  if (is.null(x)) {
+    y
+  } else {
+    x
+  }
 }

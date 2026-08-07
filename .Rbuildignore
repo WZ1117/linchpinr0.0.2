@@ -1,0 +1,8 @@
+^\.git$
+^\.DS_Store$
+^\.Rbuildignore$
+^linchpinr\.Rcheck$
+^linchpinr-mirror$
+^linchpinr$
+^linchpin_validation_test$
+^linchpinr_[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$
